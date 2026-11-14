@@ -10,9 +10,11 @@ ros2 launch r2d2_bringup r2d2_bringup.launch.py
 # 맵 저장 (maps/<name>_posegraph.* 생성)
 ros2 run r2d2_navigation save_map.sh my_map
 
-# 저장된 맵으로 로컬라이제이션 (기본: /map freeze — 로드 시점 맵 고정)
-ros2 launch r2d2_navigation navigation.launch.py posegraph:=~/maps/my_map_posegraph enable_nav2:=false
+# 저장된 맵으로 로컬라이제이션 — slam_toolbox localization은 정밀 폴백
+# (기본 로컬라이저는 AMCL, pgm 사용 — §2). /map은 posegraph 로드 시점 고정:
+ros2 launch r2d2_navigation navigation.launch.py localization:=toolbox posegraph:=~/maps/my_map_posegraph enable_nav2:=false
 #   주행 중 live map update가 필요한 환경이면 §2의 navigation_map_update.launch.py 사용
+#   (save_map.sh는 pgm도 함께 저장하므로 AMCL용 맵은 자동 생성됨)
 ```
 
 ### hector_slam (pgm/yaml만 저장)
@@ -23,8 +25,8 @@ ros2 launch r2d2_bringup hector.launch.py
 # 맵 저장 (SKIP_POSEGRAPH=1로 pgm/yaml만)
 SKIP_POSEGRAPH=1 ros2 run r2d2_navigation save_map.sh hector_map
 
-# 로컬라이제이션 (map_server + AMCL)
-ros2 launch r2d2_navigation navigation.launch.py localization:=map_server map_yaml:=~/maps/hector_map.yaml enable_nav2:=false
+# 로컬라이제이션 (기본이 map_server + AMCL — map_yaml만 지정)
+ros2 launch r2d2_navigation navigation.launch.py map_yaml:=~/maps/hector_map.yaml enable_nav2:=false
 ```
 
 ---
@@ -33,16 +35,28 @@ ros2 launch r2d2_navigation navigation.launch.py localization:=map_server map_ya
 
 ### Nav2 전체 스택 (RPP 컨트롤러 기본)
 ```bash
-ros2 launch r2d2_navigation navigation.launch.py
+ros2 launch r2d2_navigation navigation.launch.py   # 기본: map_server + AMCL (pgm 맵)
 # RViz에서 2D Goal Pose 클릭 → 자율 주행
+#   맵 지정: map_yaml:=~/maps/r2d2_home.yaml (기본은 maps/my_map.yaml)
+# 정밀 폴백 (slam_toolbox posegraph localization):
+#   ros2 launch r2d2_navigation navigation.launch.py localization:=toolbox posegraph:=~/maps/my_map_posegraph
 ```
 
-> 기본 `navigation.launch.py`는 **맵 freeze** — /map은 posegraph 로드 시점으로 고정되고
-> 주행 중 live 스캔이 맵에 구워지지 않습니다 (loop closure도 off; 자기위치 map→odom은 정상 동작).
-> 환경 변화가 맵에 반영돼야 하는 주행(레이아웃 변경 직후, 새 posegraph 저장 전)은:
-```bash
-ros2 launch r2d2_navigation navigation_map_update.launch.py   # slam_toolbox live map update (업스트림 동작)
-```
+> 맵(/map 래스터)은 **항상 freeze** — map_server가 정적 pgm만 발행하므로 주행 중
+> /map이 변하지 않습니다 (자기위치 map→odom은 정상 동작). 단 **플래닝은 세션 내
+> 환경 변화를 반영합니다**: global_costmap의 obstacle_layer(laser
+> marking/clearing, `nav2_params.yaml`)가 주행 중 새 장애물을 표시·치움 →
+> NavFn 경로 재계획. freeze의 실제 갭은 ① 세션이 끝나면 새 장애물 정보가 사라짐
+> ② pgm 기하(벽 위치 등)가 낡은 것 두 가지이며, 이는 재매핑으로만 해결:
+> ```bash
+> ros2 launch r2d2_bringup r2d2_bringup.launch.py   # 매핑 세션
+> ros2 run r2d2_navigation save_map.sh              # pgm + posegraph 재저장
+> ```
+> slam_toolbox(정밀 폴백, localization:=toolbox)가 주행 중 그래프를 흡수하게
+> 하려면 — AMCL엔 live update 기능이 없으므로 이 래퍼는 slam_toolbox 전용:
+> ```bash
+> ros2 launch r2d2_navigation navigation_map_update.launch.py   # slam_toolbox live map update
+> ```
 
 ### 컨트롤러 변경 (MPPI)
 ```bash

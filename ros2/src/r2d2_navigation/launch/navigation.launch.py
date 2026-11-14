@@ -1,35 +1,41 @@
 #!/usr/bin/env python3
 """Neo-R2D2 navigation: sensors + RF2O/IMU EKF odometry + localization + Nav2.
 
-    # slam_toolbox mode (default): localize against a serialized posegraph
-    ros2 launch r2d2_navigation navigation.launch.py posegraph:=<abs>/maps/r2d2_home_posegraph
-    # hector mode: hector has NO posegraph — localize against a pgm/yaml saved
-    # from a hector session with map_saver (save_map.sh SKIP_POSEGRAPH=1)
+    # AMCL mode (default): map_server loads the saved pgm, AMCL owns map->odom
     ros2 launch r2d2_navigation navigation.launch.py \
-        localization:=map_server map_yaml:=<abs>/maps/hector_home.yaml
+        map_yaml:=<abs>/maps/r2d2_home.yaml
+    # slam_toolbox mode (precision fallback): localize against a posegraph
+    ros2 launch r2d2_navigation navigation.launch.py localization:=toolbox \
+        posegraph:=<abs>/maps/r2d2_home_posegraph
     ros2 launch r2d2_navigation navigation.launch.py mock:=true enable_nav2:=false
-    # map FROZEN by default (2026-11-07): /map keeps the posegraph content as
-    # loaded — live scans are not re-rasterized (map_update_interval pinned)
-    # and no loop closure can warp old nodes. Localization (map->odom) itself
-    # is unaffected. For upstream live-updating behavior use:
-    # ros2 launch r2d2_navigation navigation_map_update.launch.py
-    (create/refresh posegraph maps with: ros2 run r2d2_navigation save_map.sh
-     during a bringup mapping session — writes maps/<name>_posegraph.*;
-     for hector sessions save only pgm/yaml: SKIP_POSEGRAPH=1 save_map.sh)
+    # The pgm map is NATIVELY frozen: map_server publishes the static raster
+    # and never mutates it (the map_updates arg only affects the slam_toolbox
+    # fallback; its live-updating behavior remains available via
+    # navigation_map_update.launch.py).
+    (create/refresh maps with: ros2 run r2d2_navigation save_map.sh during a
+     bringup mapping session — writes maps/<name>_posegraph.* AND maps/
+     <name>.pgm/.yaml; for hector sessions save only pgm/yaml:
+     SKIP_POSEGRAPH=1 save_map.sh)
 
 Architecture (differs from linorobot2 deliberately):
   * r2d2_motor runs with mapping_mode:=tank (nav2 Twist (vx, wz) -> MCU
     polar power/angle, the operator-confirmed differential kinematics)
-  * NO wheel odom: rf2o publishes raw /odom_rf2o; robot_localization fuses
-    RF2O and (optionally) MPU6050 gyro z to publish /odom + odom->base_link.
-  * localization:=toolbox  — slam_toolbox (mode: localization) localizes the
+  * NO wheel odom: rf2o publishes raw /odom_rf2o; robot_localization
+    (use_ekf:=true default) fuses RF2O velocity (+ MPU6050 gyro z) and owns
+    /odom + odom->base_link.
+  * localization:=map_server (default) — map_server + AMCL against a
+    pgm/yaml map. Chosen for robustness: the map is natively frozen, the
+    nav2 lifecycle/bond path is standard (no bond hacks), and the particle
+    filter tolerates environment drift better than scan matching.
+    AMCL params live in nav2_params.yaml.
+  * localization:=toolbox — slam_toolbox (mode: localization) localizes the
     serialized posegraph and owns map->odom; it publishes /map itself.
-  * localization:=map_server — map_server loads the saved pgm and AMCL owns
-    map->odom (the classic stack, required for hector-mapped pgm files, since
-    hector cannot serialize or reload a map). AMCL params live in
-    nav2_params.yaml.
+    Kept as the precision path (sub-cell scan matching) and for
+    calibration/debugging; its map freeze relies on the map_update_interval
+    / do_loop_closing pinning in the yaml rewrite below.
   * Re-localization: RViz 2D Pose Estimate publishes /initialpose (handled
-    natively by both engines).
+    natively by both engines; AMCL additionally exposes SetInitialPose and
+    global-reinitialization services).
 
 nav2 core (planner/controller/bt/smoother/lifecycle) starts only when Nav2 is
 installed; enable_nav2:=false brings up motor + sensors + fused odometry +
@@ -83,10 +89,12 @@ def generate_launch_description():
         str(bool(imu_share)).lower(), "' == 'true'"])
     ekf_imu_enabled = PythonExpression([
         "'", LaunchConfiguration("enable_slam_loc"), "' == 'true' and '",
+        LaunchConfiguration("use_ekf"), "' == 'true' and '",
         LaunchConfiguration("enable_imu"), "' == 'true' and '",
         str(bool(imu_share)).lower(), "' == 'true'"])
     ekf_no_imu_enabled = PythonExpression([
-        "'", LaunchConfiguration("enable_slam_loc"), "' == 'true' and ('",
+        "'", LaunchConfiguration("enable_slam_loc"), "' == 'true' and '",
+        LaunchConfiguration("use_ekf"), "' == 'true' and ('",
         LaunchConfiguration("enable_imu"), "' != 'true' or '",
         str(bool(imu_share)).lower(), "' != 'true')"])
     # hector_mapping too: a leftover hector session would publish map->base_link
@@ -95,10 +103,11 @@ def generate_launch_description():
         ["lidar_node", "r2d2_motor", "slam_toolbox", "rf2o_laser_odometry",
          "ekf_filter_node", "mpu6050_sensor", "hector_mapping"])
 
-    default_posegraph = os.path.join(nav_share, "maps", "r2d2_home_posegraph")
+    default_posegraph = os.path.join(nav_share, "maps", "my_map_posegraph")
 
     # localization:=toolbox|map_server — one engine at a time, both behind the
-    # same enable_slam_loc switch (the EKF feeds odom->base_link in either mode).
+    # same enable_slam_loc switch (odometry feeds odom->base_link in either mode:
+    # rf2o directly, or the EKF with use_ekf:=true).
     cond_toolbox = IfCondition(PythonExpression([
         "'", LaunchConfiguration("enable_slam_loc"), "' == 'true' and '",
         LaunchConfiguration("localization"), "' == 'toolbox'"]))
@@ -107,16 +116,16 @@ def generate_launch_description():
         LaunchConfiguration("localization"), "' == 'map_server'"]))
 
     args = [
-        DeclareLaunchArgument("localization", default_value="toolbox",
-                              description="'toolbox': slam_toolbox localization against a "
-                                          "posegraph (default). 'map_server': map_server + AMCL "
-                                          "against a pgm/yaml map — the hector workflow, hector "
-                                          "has no posegraph to serialize."),
+        DeclareLaunchArgument("localization", default_value="map_server",
+                              description="'map_server': map_server + AMCL against a pgm/yaml "
+                                          "map (default; save_map.sh saves pgm alongside the "
+                                          "posegraph). 'toolbox': slam_toolbox localization "
+                                          "against a posegraph — the precision fallback."),
         DeclareLaunchArgument("posegraph", default_value=default_posegraph,
                               description="serialized slam_toolbox posegraph (path WITHOUT the "
                                           ".posegraph/.data extensions), from save_map.sh"),
         DeclareLaunchArgument("map_yaml",
-                              default_value=os.path.join(nav_share, "maps", "r2d2_home.yaml"),
+                              default_value=os.path.join(nav_share, "maps", "my_map.yaml"),
                               description="pgm/yaml map for localization:=map_server (the .yaml "
                                           "saved by save_map.sh SKIP_POSEGRAPH=1 / map_saver_cli)"),
         DeclareLaunchArgument("mock", default_value="false",
@@ -133,6 +142,11 @@ def generate_launch_description():
         DeclareLaunchArgument("enable_imu", default_value="true",
                               description="fuse MPU6050 gyro z in the EKF; false runs "
                                           "RF2O-only EKF"),
+        DeclareLaunchArgument("use_ekf", default_value="true",
+                              description="true (default): robot_localization fuses RF2O velocity "
+                                          "(+IMU gyro) into /odom and owns odom->base_link. "
+                                          "false: no EKF — rf2o publishes /odom + odom->base_link "
+                                          "directly"),
         DeclareLaunchArgument("imu_device", default_value="/dev/i2c-1",
                               description="MPU6050 I2C device"),
         DeclareLaunchArgument("imu_frame", default_value="base_link",
@@ -199,7 +213,9 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("enable_lidar")),
     )
 
-    # --- raw RF2O odometry (EKF is the sole odom TF publisher) ---------------------
+    # --- RF2O odometry. use_ekf:=true (default): raw /odom_rf2o only, the EKF
+    # re-publishes /odom + TF (the EKF must then be the sole odom TF publisher).
+    # use_ekf:=false: rf2o IS the odom publisher and owns odom->base_link. ------
     rf2o = Node(
         package="rf2o_laser_odometry",
         executable="rf2o_laser_odometry_node",
@@ -207,10 +223,12 @@ def generate_launch_description():
         output="screen",
         parameters=[{
             "laser_scan_topic": "/scan",
-            "odom_topic": "/odom_rf2o",
+            "odom_topic": PythonExpression([
+                "'/odom_rf2o' if '", LaunchConfiguration("use_ekf"), "' == 'true' else '/odom'"]),
             "base_frame_id": "base_link",
             "odom_frame_id": "odom",
-            "publish_tf": False,
+            "publish_tf": PythonExpression([
+                "'false' if '", LaunchConfiguration("use_ekf"), "' == 'true' else 'true'"]),
             "init_pose_from_topic": "",  # upstream default /base_pose_ground_truth!
             "freq": 20.0,
         }],

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Neo-R2D2 navigation WITH live slam_toolbox map updates (upstream behavior).
+"""Neo-R2D2 navigation WITH live slam_toolbox map updates (slam_toolbox only).
 
-Identical to navigation.launch.py except map_updates:=true: every
-map_update_interval the localization node re-rasterizes loaded graph + recent
-live scans and republishes /map, and loop closure may adjust old nodes — i.e.
-driving visibly mutates the map (new obstacles appear, stale ones decay).
-Use when the environment changed and the driven map should absorb it, or
-right before refreshing the posegraph with save_map.sh. Daily runs should use
-navigation.launch.py (frozen map).
+Identical to navigation.launch.py except localization:=toolbox +
+map_updates:=true: the localization engine is the slam_toolbox posegraph
+fallback (AMCL/map_server cannot live-update a pgm), and every
+map_update_interval it re-rasterizes loaded graph + recent live scans and
+republishes /map, and loop closure may adjust old nodes — i.e. driving
+visibly mutates the map (new obstacles appear, stale ones decay). Use when
+the environment changed and the driven map should absorb it, or right
+before refreshing the posegraph with save_map.sh. Daily runs should use
+navigation.launch.py (map_server + AMCL; natively frozen pgm map).
 
     ros2 launch r2d2_navigation navigation_map_update.launch.py
     ros2 launch r2d2_navigation navigation_map_update.launch.py posegraph:=<abs>/maps/r2d2_home_posegraph
@@ -41,6 +43,10 @@ def generate_launch_description():
 
     forward = {a.name: LaunchConfiguration(a.name) for a in arg_entities}
     forward["map_updates"] = "true"
+    # Live map update only exists in the slam_toolbox engine — pin it here so
+    # this wrapper keeps its meaning after navigation.launch.py's default
+    # localization moved to map_server+AMCL.
+    forward["localization"] = "toolbox"
     return LaunchDescription(arg_entities + [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(main_launch),

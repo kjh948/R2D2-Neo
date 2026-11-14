@@ -6,18 +6,20 @@
 #    between = turning arcs. The robot is therefore a standard differential
 #    base and nav2 runs with its usual diff-drive assumptions.
 #  * NO wheel odometry: robot_localization publishes /odom + odom->base_link
-#    TF from scan-to-scan matching; slam_toolbox (localization mode, posegraph
-#    from save_map.sh) owns map->odom and /map. Re-localization: RViz 2D Pose
-#    Estimate -> /initialpose (slam_toolbox native). map_server+AMCL are only
-#    started for the hector-map mode (localization:=map_server, see below).
+#    TF from RF2O velocity (+ MPU6050 gyro z, use_ekf:=true default);
+#    map_server + AMCL own map->odom and /map (the DEFAULT localization,
+#    localization:=map_server). Re-localization: RViz 2D Pose Estimate ->
+#    /initialpose (AMCL native). The slam_toolbox posegraph path
+#    (localization:=toolbox) is kept as the precision fallback for
+#    calibration/debug runs.
 #  * r2d2_motor mapping_mode:=tank applies the SE-q18048 IK re-expressed in
 #    normalized polar form (units folded into max_linear/max_angular).
 #  * velocity_smoother enforces accel limits and feeds r2d2_motor (cmd_vel),
 #    which repeats MCU frames at 0.3 s with cmd_vel_timeout 0.5 s.
-#  * Alternative localization for hector-saved pgm maps (no posegraph exists
-#    there): navigation.launch.py localization:=map_server runs map_server +
-#    AMCL below instead of slam_toolbox. AMCL then owns map->odom and rf2o
-#    stays the odom->base_link source.
+#  * DEFAULT localization: navigation.launch.py localization:=map_server runs
+#    map_server + AMCL (below). AMCL then owns map->odom and robot_localization
+#    (use_ekf:=true default) owns odom->base_link. localization:=toolbox is
+#    the slam_toolbox precision fallback.
 
 map_server:
   ros__parameters:

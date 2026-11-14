@@ -11,11 +11,31 @@ ekf_filter_node:
     world_frame: odom
 
     odom0: /odom_rf2o
-    odom0_config: [true, true, false,
-                   false, false, true,
+    # Velocity-ONLY fusion (2026-11-14): the previous config fused rf2o POSE
+    # (x, y, yaw) AND velocity (vx, vyaw) from the same scan-matching source.
+    # Pose and velocity from one sensor are correlated, so robot_localization
+    # double-counted that information and over-trusted it. Now the EKF only
+    # takes vx/vyaw and integrates the pose itself; long-term pose correction
+    # stays with the localization engines (slam_toolbox map->odom / AMCL).
+    # Bench-check after changing:  ros2 run r2d2_motor motion_bench
+    # (odom 도달비 90~110% = calibration/fusion sane — HOWTO §3).
+    odom0_config: [false, false, false,
+                   false, false, false,
                    true, false, false,
                    false, false, true,
                    false, false, false]
+    # MUST set explicitly: rf2o publishes a ZERO covariance matrix and
+    # robot_localization would trust it as perfect if this stays all-zero.
+    # Order = x y z roll pitch yaw vx vy vz vroll vpitch vyaw ax ay az.
+    # Only the FUSED dimensions matter (vx = 0.01, vyaw = 0.10) — vyaw larger
+    # than vx = "lidar yaw is bad while spinning" -> gives the gyro weight.
+    # The pose-dimension entries are unfused placeholders now; they were the
+    # old pose covariances (0.04/0.04/0.09) and no longer participate.
+    odom0_covariance: [1e-9, 1e-9, 1e-9,
+                       1e-9, 1e-9, 1e-9,
+                       0.01, 1e-9, 1e-9,
+                       1e-9, 1e-9, 0.10,
+                       1e-9, 1e-9, 1e-9]
     odom0_queue_size: 10
     odom0_nodelay: true
     odom0_differential: false

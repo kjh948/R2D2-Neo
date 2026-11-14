@@ -856,6 +856,6 @@ source install/setup.bash
 ## 구동팁
 - ros2 run teleop_twist_keyboard teleop_twist_keyboard 를 이용하여 모터제어
 
-ros2 launch r2d2_navigation navigation.launch.py localization:=map_server map_yaml:=/home/kjh948/workspace/Neo-R2D2/ros2/src/r2d2_navigation/maps/r2d2_home.yaml
+ros2 launch r2d2_navigation navigation.launch.py map_yaml:=/home/kjh948/workspace/Neo-R2D2/ros2/src/r2d2_navigation/maps/r2d2_home.yaml
 
 ros2 launch r2d2_bringup remote.launch.py rviz_config:=$(ros2 pkg prefix r2d2_navigation)/share/r2d2_navigation/rviz/nav2_config.rviz

@@ -6,6 +6,14 @@ ekf_filter_node:
                   false, false, false,
                   false, false, true,
                   false, false, false]
+    # only vyaw (gyro z) is fused -> its variance: sigma ~0.025 rad/s (~1.4 deg/s)
+    # starting point for MPU6050; refine from a stationary gyro-noise recording.
+    # Smaller = trust gyro more, bigger = trust rf2o yaw more.
+    imu0_covariance: [1e-9, 1e-9, 1e-9,
+                      1e-9, 1e-9, 1e-9,
+                      1e-9, 1e-9, 1e-9,
+                      1e-9, 1e-9, 5e-4,
+                      1e-9, 1e-9, 1e-9]
     imu0_queue_size: 10
     imu0_nodelay: true
     imu0_differential: false
